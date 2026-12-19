@@ -1,5 +1,9 @@
+import asyncio
+import os
+from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -11,7 +15,30 @@ from app.store import DataStore
 from app.tools import TOOL_HANDLERS
 
 
-app = FastAPI(title="Alcovia Assistant Tool Layer", version="1.0.0")
+async def _keep_alive_loop(base_url: str) -> None:
+    """Periodically ping the public Render URL so the free-tier instance stays warm."""
+    target = f"{base_url.rstrip('/')}/tools"
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        while True:
+            await asyncio.sleep(600)
+            try:
+                await client.get(target)
+            except httpx.HTTPError:
+                pass
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    task = asyncio.create_task(_keep_alive_loop(render_url)) if render_url else None
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+
+
+app = FastAPI(title="Alcovia Assistant Tool Layer", version="1.0.0", lifespan=lifespan)
 store = DataStore()
 
 
